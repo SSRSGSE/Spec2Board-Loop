@@ -1,0 +1,327 @@
+# STM32H743 FPV 飞控（Rev1 · 30.5×30.5 mm）硬件规格契约
+# 这份文件就是 Spec2Board-Loop 的“规则说明书”：修改规则只需改这里，不需要改 Python 代码。
+
+[board]
+name = "H743_FPV_FC_V1"
+revision = "Rev1"
+mcu = "STM32H743VIT6"
+firmware_baseline = "Betaflight 4.5.4 (Plan B1)"
+description = "4-6S 独立设计 FPV 飞控，双路 LM76003 5V/9V BEC、单 ICM-42605 IMU、SPA06-003 气压计、16MB Flash、AT7456E 模拟 OSD"
+
+[artifacts]
+# 以下路径均相对于本 spec.toml 所在目录
+netlist = "outputs/rev1/H743_Rev1.net"
+bom = "outputs/rev1/H743_Rev1_BOM.csv"
+eprj3 = "eda_project/H743_FPV_FC_V1"
+firmware_config = "firmware/config_bf454_planB1.h"
+
+[rules.project]
+expected_sheets = ["P1", "P2", "P3", "P4", "P5"]
+
+[rules.pcb]
+layers = 6
+outline_mm = "36x36"
+mounting_mm = "30.5x30.5"
+grommet_keepout_mm = 7.0
+max_courtyard_fill_pct = 75
+
+[rules.connectivity]
+# 核心芯片与接口必须存在于网表中
+required_components = [
+  "U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "U9",
+  "U201", "U202", "U203", "U204", "U205", "U206",
+  "J1", "J2", "J3", "J4", "L201", "L202", "Y1", "Y2",
+]
+
+# Rev1 ECO 已删除的旧电源/保护器件，严禁误回退进原理图
+forbidden_components = [
+  "CE201", "F201", "D202", "D203", "R223", "R215", "R216",
+  "C225", "C226", "C227", "C228",
+]
+
+allow_single_pin_nets = []
+
+# --- 必连引脚规则 ---
+[[rules.connectivity.required_pin_nets]]
+pin = "U1-6"
+net = "+3V3"
+reason = "STM32H743 VBAT 必须接 +3V3，严禁悬空或接电池电压"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U1-45"
+net = "VTX_9V_EN"
+reason = "PE15 负责默认常开的 9V 图传电源软控（PINIO1）"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U3-9"
+net = "GND"
+reason = "W25Q128JVPIQ (WSON-8) 底部散热焊盘必须接地"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "J1-1"
+net = "+3V3"
+reason = "SWD 5P 纯焊盘调试口线序：1=+3V3"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "J1-2"
+net = "SWDIO"
+reason = "SWD 5P 纯焊盘调试口线序：2=SWDIO"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "J1-3"
+net = "GND"
+reason = "SWD 5P 纯焊盘调试口线序：3=GND"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "J1-4"
+net = "SWCLK"
+reason = "SWD 5P 纯焊盘调试口线序：4=SWCLK"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "J1-5"
+net = "NRST"
+reason = "SWD 5P 纯焊盘调试口线序：5=NRST"
+
+# --- 电气安全红线（绝对禁止的连接） ---
+[[rules.connectivity.forbidden_pin_nets]]
+pin = "U1-6"
+nets = ["VBAT_RAW", "VBAT_PROT", "+9V_VTX", "+5V_SYS", "+5V_BEC"]
+reason = "U1 VBAT 绝对上限 3.6V，误接高压会直接烧毁主控"
+
+[[rules.connectivity.forbidden_pin_nets]]
+pin = "U1-39"
+nets = ["VBAT_RAW", "+9V_VTX", "+5V_SYS", "+5V_BEC"]
+reason = "PE9 (M1) 为 TT_ha 引脚，不耐 5V，仅允许 3.3V 电平"
+
+[[rules.connectivity.forbidden_pin_nets]]
+pin = "U1-37"
+nets = ["VBAT_RAW", "+9V_VTX", "+5V_SYS", "+5V_BEC"]
+reason = "PE7 (UART7_RX) 为 TT_ha 引脚，仅限 3.3V 电平"
+
+[[rules.connectivity.forbidden_pin_nets]]
+pin = "U1-38"
+nets = ["VBAT_RAW", "+9V_VTX", "+5V_SYS", "+5V_BEC"]
+reason = "PE8 (UART7_TX) 为 TT_ha 引脚，仅限 3.3V 电平"
+
+# --- Plan B1 释放出来的预期悬空（NC）引脚 ---
+[[rules.connectivity.expected_nc_pins]]
+pin = "U1-59"
+reason = "Plan B1 已释放 PD12（原 M1）"
+
+[[rules.connectivity.expected_nc_pins]]
+pin = "U1-60"
+reason = "Plan B1 已释放 PD13（原 M2）"
+
+[[rules.connectivity.expected_nc_pins]]
+pin = "U1-61"
+reason = "Plan B1 已释放 PD14（原 M3）"
+
+[[rules.connectivity.expected_nc_pins]]
+pin = "U1-62"
+reason = "Plan B1 已释放 PD15（原 M4）"
+
+[[rules.connectivity.expected_nc_pins]]
+pin = "U1-67"
+reason = "Plan B1 已释放 PA8（原 LED_STRIP）"
+
+[[rules.connectivity.expected_nc_pins]]
+pin = "U201-16"
+reason = "LM76003 5V 通道 PGOOD 未使用保持 NC"
+
+[[rules.connectivity.expected_nc_pins]]
+pin = "U202-16"
+reason = "LM76003 9V 通道 PGOOD 未使用保持 NC"
+
+[rules.bom]
+# R36 必须贴片以支持 SH1.0-6P 9V 直插；R39/R42/R67/J1 必须保持不进 BOM
+expected_populated = ["R36"]
+expected_dnp = ["R39", "R42", "R67", "J1"]
+# 嘉立创扩展库种类超过该值时给出成本提醒（Warning，不阻断）
+max_extended_rows_warn = 40
+
+# --- 关键器件料号与封装锁定 ---
+[[rules.component_constraints]]
+designator = "J1"
+footprint = "FC_SWD_5P_P1.27"
+add_into_bom = false
+reason = "SWD 改为 PCB 纯焊盘触点，不采购实体连接器"
+
+[[rules.component_constraints]]
+designator = "J4"
+footprint = "CONN-SMD_8P-P1.00_SM08B-SRSS-TB"
+supplier_part = "C160407"
+manufacturer_part = "SM08B-SRSS-TB(LF)(SN)"
+reason = "锁定纯表贴无孔项目封装，严禁自动回退为旧 CONN-TH 过孔封装"
+
+[[rules.component_constraints]]
+designator = "U201"
+supplier_part = "C470958"
+reason = "5V BEC 锁定同步降压 LM76003RNPR"
+
+[[rules.component_constraints]]
+designator = "U202"
+supplier_part = "C470958"
+reason = "9V BEC 锁定同步降压 LM76003RNPR"
+
+[[rules.component_constraints]]
+designator = "U203"
+supplier_part = "C22399950"
+reason = "主 3.3V LDO 锁定带散热焊盘 TLV75733PDYDR"
+
+[[rules.component_constraints]]
+designator = "U3"
+supplier_part = "C190862"
+reason = "16MB Flash 锁定 WSON-8 封装 W25Q128JVPIQ"
+
+[[rules.component_constraints]]
+designator = "U7"
+supplier_part = "C353031"
+reason = "复位监控锁定商用级 TPS3805H33DCKR"
+
+[[rules.component_constraints]]
+designator = "U8"
+supplier_part = "C30589048"
+reason = "气压计锁定 SPA06-003（BF 4.5.4 USE_BARO_DPS310 兼容）"
+
+[rules.firmware]
+max_dma_streams = 16
+
+[[rules.firmware.required_defines]]
+name = "FC_TARGET_MCU"
+value = "STM32H743"
+reason = "主控型号必须为 STM32H743"
+
+[[rules.firmware.required_defines]]
+name = "SYSTEM_HSE_MHZ"
+value = "16"
+reason = "硬件使用单 16 MHz 无源晶振 Y1"
+
+[[rules.firmware.required_defines]]
+name = "USE_BARO_DPS310"
+reason = "SPA06-003 芯片 ID 0x11 由 Betaflight 4.5.4 的 DPS310 驱动识别"
+
+[[rules.firmware.required_defines]]
+name = "BEEPER_INVERTED"
+reason = "PE12 经 AO3400A 高电平导通驱动蜂鸣器，固件需声明 BEEPER_INVERTED"
+
+[[rules.firmware.required_defines]]
+name = "DEFAULT_VOLTAGE_METER_SCALE"
+value = "174"
+reason = "VBAT 分压比 (164k+10k)/10k = 17.4 -> 标定值 174"
+
+# --- 软硬件引脚双向对账（固件宏 <-> STM32H743 LQFP-100 引脚 <-> 原理图网络） ---
+[[rules.firmware.pin_cross_checks]]
+macro = "MOTOR1_PIN"
+gpio = "PE9"
+mcu_pin = "U1-39"
+net = "M1"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "MOTOR2_PIN"
+gpio = "PE11"
+mcu_pin = "U1-41"
+net = "M2"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "MOTOR3_PIN"
+gpio = "PE13"
+mcu_pin = "U1-43"
+net = "M3"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "MOTOR4_PIN"
+gpio = "PE14"
+mcu_pin = "U1-44"
+net = "M4"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "LED_STRIP_PIN"
+gpio = "PB0"
+mcu_pin = "U1-34"
+net = "LED_STRIP"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "LED0_PIN"
+gpio = "PE2"
+mcu_pin = "U1-1"
+net = "LED0_STATUS"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "LED1_PIN"
+gpio = "PE3"
+mcu_pin = "U1-2"
+net = "LED1_STATUS"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "BEEPER_PIN"
+gpio = "PE12"
+mcu_pin = "U1-42"
+net = "BEEPER"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "PINIO1_PIN"
+gpio = "PE15"
+mcu_pin = "U1-45"
+net = "VTX_9V_EN"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "GYRO_1_CS_PIN"
+gpio = "PA4"
+mcu_pin = "U1-28"
+net = "IMU_CS"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "GYRO_1_EXTI_PIN"
+gpio = "PC4"
+mcu_pin = "U1-32"
+net = "IMU_INT1"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "FLASH_CS_PIN"
+gpio = "PB12"
+mcu_pin = "U1-51"
+net = "FLASH_CS"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "MAX7456_SPI_CS_PIN"
+gpio = "PB6"
+mcu_pin = "U1-92"
+net = "OSD_CS"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "I2C1_SCL_PIN"
+gpio = "PB8"
+mcu_pin = "U1-95"
+net = "I2C1_SCL"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "I2C1_SDA_PIN"
+gpio = "PB9"
+mcu_pin = "U1-96"
+net = "I2C1_SDA"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "USB_DETECT_PIN"
+gpio = "PC8"
+mcu_pin = "U1-65"
+net = "USB_DETECT"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "ADC_VBAT_PIN"
+gpio = "PC0"
+mcu_pin = "U1-15"
+net = "ADC_VBAT"
+
+[[rules.firmware.pin_cross_checks]]
+macro = "ADC_CURR_PIN"
+gpio = "PC1"
+mcu_pin = "U1-16"
+net = "ADC_CURR"
+
+# --- 已审批的设计例外（Waivers） ---
+[[waivers]]
+id = "WAIVER_J4_ATTRMATCHCODE"
+title = "J4 SH1.0-8P 纯表贴无孔项目封装 ATTRMATCHCODE 告警"
+targets = ["J4", "C160407"]
+reason = "为避免立创系统库旧版带孔封装占板，刻意使用经核验的纯表贴无孔项目封装 CONN-SMD_8P-P1.00_SM08B-SRSS-TB。"
+guardrail = "严禁 AI 或规则脚本因系统库属性提示而自动回退 J4 封装。"

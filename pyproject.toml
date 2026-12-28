@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spec2board"
+version = "0.1.0"
+description = "AI-assisted hardware specification, schematic/BOM/firmware verification, and closed-loop EDA audit toolchain."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+spec2board = "spec2board.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["spec2board*"]
