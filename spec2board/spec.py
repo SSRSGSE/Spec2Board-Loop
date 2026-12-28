@@ -26,16 +26,41 @@ def load_spec(spec_path: str | Path) -> tuple[Path, dict[str, Any]]:
     if not isinstance(board, dict) or not board.get("name"):
         raise SpecError("规格文件缺少必填段 [board] 或 board.name")
 
-    artifacts = data.get("artifacts")
+    artifacts = data.setdefault("artifacts", {})
     if not isinstance(artifacts, dict):
         raise SpecError("规格文件缺少必填段 [artifacts]")
 
+    if "chip_card_policy" in board:
+        data.setdefault("chip_card_policy", board["chip_card_policy"])
     return path, data
+
+
+def required_artifacts(spec: dict) -> set[str]:
+    rules = spec.get("rules", {})
+    required = set()
+    if "connectivity" in rules or rules.get("firmware", {}).get("pin_cross_checks"):
+        required.add("netlist")
+    if "bom" in rules or "component_constraints" in rules:
+        required.update(("netlist", "bom"))
+    if "firmware" in rules:
+        required.add("firmware_config")
+    if "project" in rules or "pcb" in rules:
+        required.add("eprj3")
+    return required
+
+
+def required_auditors(spec: dict) -> set[str]:
+    artifacts = spec["artifacts"]
+    inputs = required_artifacts(spec) | {key for key, value in artifacts.items() if value}
+    mapping = {"netlist": "connectivity", "bom": "bom", "firmware_config": "firmware", "eprj3": "project"}
+    domains = {"spec_lint"} | {mapping[key] for key in inputs if key in mapping}
+    if "pcb" in spec.get("rules", {}):
+        domains.add("pcb")
+    return domains
 
 
 def resolve_artifact_path(spec_path: Path, rel_or_abs: str | None) -> Path | None:
     """将规格文件中相对路径按 spec.toml 所在目录解析为绝对路径。"""
-    if not rel_or_abs:
+    if not isinstance(rel_or_abs, str) or not rel_or_abs.strip():
         return None
-    p = Path(rel_or_abs)
-    return p if p.is_absolute() else (spec_path.parent / p).resolve()
+    return (spec_path.parent / rel_or_abs).resolve()

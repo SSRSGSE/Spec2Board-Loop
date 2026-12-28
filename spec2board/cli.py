@@ -7,7 +7,10 @@ from pathlib import Path
 import sys
 
 from . import __version__
-from .chips import fetch_and_create_card, load_chip_library
+import tomllib
+
+from .atomic import atomic_write
+from .chips import _toml_string, fetch_and_create_card, load_chip_library
 from .config import (
     VALID_POLICIES,
     default_config_path,
@@ -18,19 +21,52 @@ from .config import (
     save_user_config,
 )
 from .engine import run_audit
+from .loop import format_loop_json, format_loop_markdown, run_repair_loop
 from .parsers import parse_protel_netlist
 from .reporter import format_json, format_markdown
 from .spec import load_spec, resolve_artifact_path
 
+
+def _protected_paths(spec_path: Path, spec: dict) -> set[Path]:
+    protected = {spec_path.resolve()}
+    for value in (spec.get("artifacts") or {}).values():
+        path = resolve_artifact_path(spec_path, value)
+        if path is None:
+            continue
+        protected.add(path)
+        if path.is_dir():
+            protected.update(item.resolve() for item in path.rglob("*"))
+    for directory in (spec_path.parent / "chips", Path(__file__).resolve().parents[1] / "chips"):
+        if directory.is_dir():
+            protected.add(directory.resolve())
+            protected.update(item.resolve() for item in directory.glob("*.toml"))
+    return protected
+
+
+def _safe_output_path(spec_path: Path, spec: dict, output: str | None) -> Path | None:
+    if not output:
+        return None
+    target = Path(output).resolve()
+    protected = _protected_paths(spec_path, spec)
+    if target in protected or any(path.is_dir() and target.is_relative_to(path) for path in protected):
+        raise ValueError(f"--out 不能覆盖规格或输入工件：{target}")
+    return target
+
+class _StrictArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs["allow_abbrev"] = False
+        super().__init__(*args, **kwargs)
+
+
 _SPEC_TEMPLATE = """# Spec2Board-Loop 硬件规格契约模板
+# 可选：若想为这块板子单独锁定芯片卡片策略，取消下面注释（否则跟随用户首次运行选择的全局偏好）
+# chip_card_policy = "auto"   # auto=免人工转正直接生效 | strict=需人工改 verified = true
+
 [board]
-name = "{board_name}"
+name = {board_name}
 revision = "Rev0"
 mcu = "STM32H743VIT6"
 description = "在此填写板卡核心定位与关键指标"
-
-# 可选：若想为这块板子单独锁定芯片卡片策略，取消下面注释（否则跟随用户首次运行选择的全局偏好）
-# chip_card_policy = "auto"   # auto=免人工转正直接生效 | strict=需人工改 verified = true
 
 [artifacts]
 # 路径相对于本 spec.toml 文件所在目录
@@ -40,11 +76,11 @@ eprj3 = "eda_project/MyBoard"
 firmware_config = "firmware/config.h"
 
 [rails]
-# 声明关键电源轨最高电压，供 Spec 自检与芯片红线卡片自动防错
-VBAT_RAW = {{ max_v = 26.0, kind = "battery" }}
-"+5V_SYS" = {{ max_v = 5.5, kind = "power" }}
-"+3V3" = {{ max_v = 3.6, kind = "power" }}
-GND = {{ max_v = 0.0, kind = "ground" }}
+# 声明关键电源轨工作电压范围（min_v/max_v 必填），供 Spec 自检与芯片红线卡片自动防错
+VBAT_RAW = {{ min_v = 6.0, max_v = 26.0, kind = "battery" }}
+"+5V_SYS" = {{ min_v = 4.5, max_v = 5.5, kind = "power" }}
+"+3V3" = {{ min_v = 3.0, max_v = 3.6, kind = "power" }}
+GND = {{ min_v = 0.0, max_v = 0.0, kind = "ground" }}
 
 [rules.project]
 expected_sheets = ["P1"]
@@ -85,7 +121,7 @@ def _configure_stdout() -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _StrictArgumentParser(
         prog="spec2board",
         description="Spec2Board-Loop：硬件规格驱动的设计验证与 AI 闭环审计工具链",
     )
@@ -136,6 +172,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_chip_fetch.add_argument("spec", help="spec.toml 文件路径")
     p_chip_fetch.add_argument("--part", help="可选：仅拉取指定型号或位号（如 U203 或 TLV75733PDYDR）")
     p_chip_fetch.add_argument("--out-dir", help="卡片保存目录（默认保存到仓库根 chips/）")
+
+    p_loop = sub.add_parser("loop", help="运行自动修复闭环（默认只读分级工单，加 --apply-safe 自动修复并复检）")
+    p_loop.add_argument("spec", help="spec.toml 文件路径")
+    p_loop.add_argument("--apply-safe", action="store_true", help="自动备份并应用 Tier 1 安全修复，随后循环复检")
+    p_loop.add_argument("--max-rounds", type=int, default=3, help="最大闭环轮数（默认 3）")
+    p_loop.add_argument("--format", choices=("md", "json"), default="md", help="输出格式：md 或 json（含 agent_prompt）")
+    p_loop.add_argument("--out", help="可选：将闭环报告写入指定文件")
+    p_loop.add_argument("--online", action="store_true", help="启用 LCSC 实时库存查询")
+    loop_policy = p_loop.add_mutually_exclusive_group()
+    loop_policy.add_argument("--auto-cards", action="store_true", help="本次强制使用免人工转正模式（auto）")
+    loop_policy.add_argument("--strict-cards", action="store_true", help="本次强制使用严格人工复核模式（strict）")
+    p_loop.add_argument("--non-interactive", action="store_true", help="禁用首次运行交互弹窗")
 
     return parser
 
@@ -193,7 +241,7 @@ def _handle_chip(args: argparse.Namespace) -> int:
 
     target_filter = (args.part or "").strip().upper()
     seen_models: set[str] = set()
-    created = 0
+    created = failed = 0
     for ref, comp in sorted(nl.components.items()):
         if not ref.startswith("U"):
             continue
@@ -209,9 +257,11 @@ def _handle_chip(args: argparse.Namespace) -> int:
         print(f"[{ref}] {model}: {msg}")
         if card is not None:
             created += 1
+        else:
+            failed += 1
 
-    print(f"完成：新增芯片卡片 {created} 张（无需人工转正即可在默认 auto 模式下直接生效）。")
-    return 0
+    print(f"完成：新增草稿 {created} 张，失败 {failed} 张。电压线索不作为引脚红线。")
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -231,11 +281,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"错误：目标文件已存在（如需覆盖请加 --force）：{target}", file=sys.stderr)
             return 2
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(_SPEC_TEMPLATE.format(board_name=args.name), encoding="utf-8")
+        template = _SPEC_TEMPLATE.format(board_name=_toml_string(args.name))
+        try:
+            tomllib.loads(template)
+            atomic_write(target, template.encode("utf-8"))
+        except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+            print(f"错误：无法安全写入规格模板：{exc}", file=sys.stderr)
+            return 2
         print(f"已生成规格模板：{target}")
         return 0
 
-    only = {item.strip() for item in args.only.split(",") if item.strip()} if getattr(args, "only", None) else None
+    if args.command == "loop" and args.max_rounds <= 0:
+        print("错误：--max-rounds 必须大于 0。", file=sys.stderr)
+        return 2
+    only = None
+    if getattr(args, "only", None) is not None:
+        only = {item.strip() for item in args.only.split(",") if item.strip()}
     online = bool(getattr(args, "online", False))
 
     cli_policy: str | None = None
@@ -244,9 +305,9 @@ def main(argv: list[str] | None = None) -> int:
     elif getattr(args, "auto_cards", False):
         cli_policy = "auto"
 
-    # 若在交互终端首次运行 check，则弹出选择框让用户自由挑选并记住偏好
+    # 若在交互终端首次运行 check/loop，则弹出选择框让用户自由挑选并记住偏好
     resolved_policy = cli_policy
-    if args.command == "check" and cli_policy is None:
+    if args.command in ("check", "loop") and cli_policy is None:
         _, spec_data = load_spec(args.spec)
         interactive = (not args.non_interactive) and sys.stdin.isatty() and args.format == "md"
         resolved_policy, _ = resolve_chip_card_policy(
@@ -254,6 +315,33 @@ def main(argv: list[str] | None = None) -> int:
             spec_policy=spec_data.get("chip_card_policy"),
             interactive=interactive,
         )
+
+    if args.command == "loop":
+        # P1-R5：--out 保护检查必须先于任何可能写入的动作执行
+        out_path = None
+        if args.out:
+            _configure_stdout()
+            try:
+                out_path = _safe_output_path(Path(args.spec).resolve(), load_spec(args.spec)[1], args.out)
+            except ValueError as exc:
+                print(f"错误：{exc}", file=sys.stderr)
+                return 2
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+        result = run_repair_loop(
+            args.spec,
+            apply_safe=bool(args.apply_safe),
+            max_rounds=int(args.max_rounds),
+            online=online,
+            chip_card_policy=resolved_policy,
+        )
+        output = format_loop_json(result) if args.format == "json" else format_loop_markdown(result)
+        if out_path:
+            out_path.write_text(output, encoding="utf-8")
+            print(f"闭环报告已写入：{out_path}")
+        else:
+            _configure_stdout()
+            print(output, end="")
+        return 0 if result.converged else 1
 
     report = run_audit(
         args.spec,
@@ -273,11 +361,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [{section}] {vals}")
         return 0 if report.passed else 1
 
-    output = format_json(report) if args.format == "json" else format_markdown(report)
+    out_path = None
     if args.out:
         _configure_stdout()
-        out_path = Path(args.out)
+        try:
+            out_path = _safe_output_path(Path(args.spec).resolve(), load_spec(args.spec)[1], args.out)
+        except ValueError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
         out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    output = format_json(report) if args.format == "json" else format_markdown(report)
+    if out_path:
         out_path.write_text(output, encoding="utf-8")
         print(f"报告已写入：{out_path}")
     else:

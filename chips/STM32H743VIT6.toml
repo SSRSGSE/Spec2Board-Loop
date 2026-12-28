@@ -16,6 +16,7 @@ notes = [
 [[pins]]
 pins = ["6"]
 name = "VBAT"
+required_connected = true
 max_v = 3.6
 min_v = 1.2
 page = "DS12110 Pinouts & Table 22"
@@ -24,6 +25,7 @@ note = "备用电池电源域，最大工作电压 3.6V，严禁接多串电池 
 [[pins]]
 pins = ["11", "27", "50", "75", "100"]
 name = "VDD"
+required_connected = true
 max_v = 3.6
 min_v = 1.62
 page = "DS12110 Table 22"
@@ -32,6 +34,7 @@ note = "数字主电源引脚，仅允许 3.3V 轨"
 [[pins]]
 pins = ["20", "21"]
 name = "VDDA/VREF+"
+required_connected = true
 max_v = 3.6
 min_v = 1.62
 page = "DS12110 Table 22"
@@ -40,10 +43,19 @@ note = "模拟电源与基准引脚，仅允许 3.3V 模拟电源"
 [[pins]]
 pins = ["10", "19", "26", "49", "74", "99"]
 name = "VSS/VSSA"
+required_connected = true
 must_be_ground = true
 max_v = 0.3
 page = "DS12110 Pinouts (LQFP-100)"
 note = "数字地与模拟地引脚必须接地"
+
+[[pins]]
+pins = ["48", "73"]
+name = "VCAP1/VCAP2"
+required_connected = true
+must_not_be_ground = true
+page = "DS12110 Pinouts (LQFP-100) / 项目网表 U1-48、U1-73"
+note = "内核稳压器退耦电容专用脚，电容另一端接地；引脚网络严禁直接并入地网。本次未复验其电压上限，故不声明 max_v。"
 
 [[pins]]
 pins = ["37", "38", "39"]

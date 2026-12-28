@@ -19,14 +19,14 @@
 
 - **零外部依赖**：基于 Python 3.11+ 标准库编写，无需 `pip install` 第三方包即可直接运行（若本机装有 `pypdf`，`chip fetch` 会自动辅助扫描手册耐压线索）。
 - **声明式规则**：换一块新板子时无需改工具源码，只需用 `init-spec` 生成一份新的 `spec.toml`。
-- **任务书双层自检 + 可选人工复核**：先检查 `spec.toml` 自身逻辑冲突，再结合 `chips/*.toml` 核对物理耐压/接地红线。首次在终端运行 `check` 时会弹出选项框让用户自由选择芯片卡片策略（`auto` 免人工转正直接生效 / `strict` 需人工确认 `verified = true`），后续随时可用 `spec2board config` 更改。
+- **任务书双层自检 + 可选人工复核**：先检查 `spec.toml` 自身逻辑冲突，再结合 `chips/*.toml` 核对物理耐压/接地红线。首次在终端运行 `check` 时会弹出选项框让用户自由选择芯片卡片策略（`auto` 直接使用已有具体引脚红线 / `strict` 需人工确认 `verified = true`；只有含具体 `[[pins]]` 规则的卡片参与引脚阻断），后续随时可用 `spec2board config` 更改。
 
 ## 快速上手
 
 在仓库根目录运行（Windows 若系统未配置 `python` 环境变量，可替换为完整 `python.exe` 路径）：
 
 ```bash
-# 1. 运行 STM32H743 飞控 Rev1 离线全链路体检（首次在终端运行会弹出卡片策略选择并自动记住）
+# 1. 运行 STM32H743 飞控 Rev1 离线全链路体检（首次在终端运行会弹出卡片策略选择并自动记住；仅声明具体引脚规则的芯片卡片参与阻断）
 python -m spec2board check cases/h743-fpv-fc/spec.toml
 
 # 2. 查看或随时修改本地芯片卡片策略（auto 免转正 / strict 严格人工复核 / --reset 重新弹窗）
@@ -36,13 +36,17 @@ python -m spec2board config --reset
 
 # 3. 查看已缓存的芯片红线卡片，或按需从网表/LCSC 链接拉取新芯片手册生成卡片
 python -m spec2board chip list
-python -m spec2board chip fetch cases/h743-fpv-fc/spec.toml --part U203
+python -m spec2board chip fetch cases/h743-fpv-fc/spec.toml --part U2
 
-# 4. 输出供 AI Agent 自动修复闭环消费的 JSON 报告（或启用 --online 查立创实时库存）
+# 4. 运行分级修复闭环（默认只读工单；加 --apply-safe 自动备份、安全修复并复检收敛）
+python -m spec2board loop cases/h743-fpv-fc/spec.toml
+python -m spec2board loop cases/h743-fpv-fc/spec.toml --apply-safe --format json
+
+# 5. 输出供 AI Agent 消费的体检 JSON 报告（或启用 --online 查立创实时库存）
 python -m spec2board check cases/h743-fpv-fc/spec.toml --format json --out report.json
 python -m spec2board check cases/h743-fpv-fc/spec.toml --online
 
-# 5. 运行自动化回归、Spec 自检与故障注入测试
+# 6. 运行自动化回归、Spec 自检与沙盒闭环测试
 python -m unittest discover -s tests -v
 ```
 
@@ -63,9 +67,12 @@ Spec2Board-Loop/
 │   ├── parsers/                     # 解析器层（Protel 网表 / UTF-16 BOM / .eprj3 / Betaflight config.h）
 │   ├── auditors/                    # 可插拔审计器（Spec 自检、连通性、BOM/成本、工程/特批、软硬对账、供应链、PCB 占位）
 │   ├── engine.py                    # 编排引擎
+│   ├── loop.py                      # 三级修复计划、自动备份回滚与闭环复检控制器
 │   ├── reporter.py                  # Markdown / JSON 双格式报告器
-│   └── cli.py                       # 命令行入口（check / summary / config / chip / init-spec）
-├── tests/                           # 回归测试、任务书自检与故障注入测试
+│   └── cli.py                       # 命令行入口（check / loop / summary / config / chip / init-spec）
+├── skills/
+│   └── spec2board-loop/SKILL.md     # 嘉立创 EDA MCP（easyeda-gateway）AI Agent 闭环操作技能说明书
+├── tests/                           # 回归测试、任务书自检、故障注入与沙盒自动修复闭环测试
 └── cases/
     └── h743-fpv-fc/                 # 实战案例 1：STM32H743 4-6S FPV 飞控（Betaflight 4.5.4）
         ├── spec.toml                # 飞控 Rev1 声明式规格契约、电源轨与安全红线

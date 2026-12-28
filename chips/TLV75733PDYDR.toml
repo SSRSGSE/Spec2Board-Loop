@@ -6,7 +6,7 @@ package = "SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL-EP"
 verified = false
 source = "https://www.ti.com.cn/cn/lit/ds/symlink/tlv757p.pdf?ts=1731985234254&ref_url=https%253A%252F%252Fwww.ti.com.cn%252Fsitesearch%252Fzh-cn%252Fdocs%252Funiversalsearch.tsp%253FlangPref%253Dzh-CN%2526nr%253D9%2526searchTerm%253DTLV75733PDYDR"
 lcsc_part = "C22399950"
-abs_max_v = 5.5
+voltage_hints = [5.5]
 notes = ["从手册第 5 页自动提取到参考电压线索约 5.5V（请结合具体引脚核对）。"]
 
 # 按需补充具体引脚物理红线示例：

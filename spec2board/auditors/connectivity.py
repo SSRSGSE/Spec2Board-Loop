@@ -18,7 +18,12 @@ class ConnectivityAuditor(BaseAuditor):
         nl = ctx.netlist
         rules = ctx.spec.get("rules") or {}
         conn_rules = rules.get("connectivity") or {}
-        findings: list[Finding] = []
+        findings = [
+            Finding(f"CONN_PARSE_{issue.code}", self.name, Severity.ERROR,
+                    f"网表第 {issue.line} 行解析错误", issue.detail, issue.targets,
+                    "核对网表来源，修正冲突并重新导出后再审计。")
+            for issue in nl.parse_errors
+        ]
 
         # 1. 基础网表健康度：未编号位号、单端悬空网络、未知器件引脚
         bad_refs = [ref for ref in sorted(nl.components) if not ref or "?" in ref]

@@ -4,11 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..models import Component, NetlistData
-
-
-class NetlistParseError(ValueError):
-    """网表格式无法解析。"""
+from ..models import Component, NetlistData, ParseIssue
 
 
 def _as_bool(value: str | None, default: bool = True) -> bool:
@@ -18,36 +14,43 @@ def _as_bool(value: str | None, default: bool = True) -> bool:
 
 
 def parse_protel_netlist(path: str | Path) -> NetlistData:
-    """解析 PROTEL NETLIST 2.0 文件，提取所有元器件属性与网络连接关系。"""
     file_path = Path(path).resolve()
-    raw_lines = file_path.read_text(encoding="utf-8-sig").splitlines()
-    if not raw_lines or raw_lines[0].strip() != "PROTEL NETLIST 2.0":
-        raise NetlistParseError(f"不是有效的 PROTEL NETLIST 2.0 文件: {file_path}")
-
-    components: dict[str, Component] = {}
-    nets: dict[str, list[str]] = {}
-    pin_to_net: dict[str, str] = {}
+    lines = [line.strip() for line in file_path.read_text(encoding="utf-8-sig").splitlines()]
+    data = NetlistData(file_path, "PROTEL NETLIST 2.0", {}, {}, {})
+    errors = data.parse_errors
+    if not lines or lines[0] != data.format_name:
+        errors.append(ParseIssue("INVALID_HEADER", 1, "缺少 PROTEL NETLIST 2.0 文件头"))
+        return data
 
     idx = 1
-    total = len(raw_lines)
-    while idx < total:
-        token = raw_lines[idx].strip()
-        if token == "[":
+    delimiters = {"[", "]", "(", ")"}
+    while idx < len(lines):
+        token = lines[idx]
+        idx += 1
+        if token not in {"[", "("}:
+            if token in delimiters:
+                errors.append(ParseIssue("UNEXPECTED_CLOSE", idx, f"多余结束符 {token}"))
+            continue
+        start = idx
+        close = "]" if token == "[" else ")"
+        while idx < len(lines) and lines[idx] not in delimiters:
             idx += 1
-            attrs: dict[str, str] = {}
-            while idx < total and raw_lines[idx].strip() != "]":
-                key = raw_lines[idx].strip()
-                idx += 1
-                if idx >= total:
-                    break
-                val = raw_lines[idx].strip()
-                idx += 1
-                if key:
-                    attrs[key] = val
-            designator = attrs.get("DESIGNATOR") or attrs.get("Designator", "")
-            if designator:
-                components[designator] = Component(
-                    designator=designator,
+        block = lines[start:idx]
+        if idx == len(lines) or lines[idx] != close:
+            errors.append(ParseIssue("UNCLOSED_BLOCK", start, f"{token} 块缺少结束符 {close}"))
+        else:
+            idx += 1
+
+        if token == "[":
+            attrs = dict(zip(block[::2], block[1::2]))
+            ref = attrs.get("DESIGNATOR") or attrs.get("Designator", "")
+            if not ref:
+                errors.append(ParseIssue("EMPTY_DESIGNATOR", start, "元件缺少位号"))
+            elif ref in data.components:
+                errors.append(ParseIssue("DUPLICATE_DESIGNATOR", start, f"重复位号 {ref}", [ref]))
+            else:
+                data.components[ref] = Component(
+                    designator=ref,
                     footprint=attrs.get("FOOTPRINT", ""),
                     part_type=attrs.get("PARTTYPE", ""),
                     value=attrs.get("Value") or attrs.get("Name", ""),
@@ -56,31 +59,34 @@ def parse_protel_netlist(path: str | Path) -> NetlistData:
                     supplier=attrs.get("Supplier", ""),
                     supplier_part=attrs.get("Supplier Part", ""),
                     jlc_part_class=attrs.get("JLCPCB Part Class", ""),
-                    add_into_bom=_as_bool(attrs.get("Add into BOM"), default=True),
-                    convert_to_pcb=_as_bool(attrs.get("Convert to PCB"), default=True),
+                    add_into_bom=_as_bool(attrs.get("Add into BOM")),
+                    convert_to_pcb=_as_bool(attrs.get("Convert to PCB")),
                     raw_attrs=attrs,
                 )
-        elif token == "(":
-            idx += 1
-            if idx >= total:
-                break
-            net_name = raw_lines[idx].strip()
-            idx += 1
-            endpoints: list[str] = []
-            while idx < total and raw_lines[idx].strip() != ")":
-                line = raw_lines[idx].strip()
-                if line:
-                    pin = line.split()[0]
-                    endpoints.append(pin)
-                    pin_to_net[pin] = net_name
-                idx += 1
-            nets[net_name] = endpoints
-        idx += 1
+            continue
 
-    return NetlistData(
-        source=file_path,
-        format_name="PROTEL NETLIST 2.0",
-        components=components,
-        nets=nets,
-        pin_to_net=pin_to_net,
-    )
+        if not block or not block[0]:
+            errors.append(ParseIssue("EMPTY_NET_NAME", start, "网络名为空"))
+            continue
+        net = block[0]
+        if net in data.nets:
+            errors.append(ParseIssue("DUPLICATE_NET", start, f"重复网络名 {net}", [net]))
+        endpoints = data.nets.setdefault(net, [])
+        seen = set(endpoints)
+        for line_no, line in enumerate(block[1:], start + 2):
+            if not line:
+                continue
+            parts = line.split()
+            pin = parts[0]
+            if pin in seen:
+                errors.append(ParseIssue("DUPLICATE_ENDPOINT", line_no, f"{net} 重复端点 {pin}", [pin, net]))
+                continue
+            seen.add(pin)
+            endpoints.append(pin)
+            if len(parts) > 1:
+                data.pin_labels.setdefault(pin, parts[1])
+            previous = data.pin_to_net.setdefault(pin, net)
+            if previous != net:
+                errors.append(ParseIssue("PIN_MULTIPLE_NETS", line_no,
+                                         f"{pin} 同时连接 {previous} 和 {net}", [pin, previous, net]))
+    return data

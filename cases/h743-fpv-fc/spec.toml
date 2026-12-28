@@ -16,14 +16,14 @@ eprj3 = "eda_project/H743_FPV_FC_V1"
 firmware_config = "firmware/config_bf454_planB1.h"
 
 [rails]
-# 声明各电源/地轨的最高电压，供 Spec 自检与芯片红线卡片（chips/*.toml）自动校验
-VBAT_RAW = { max_v = 26.0, kind = "battery" }
-"+9V_VTX" = { max_v = 9.5, kind = "power" }
-"+5V_BEC" = { max_v = 5.5, kind = "power" }
-"+5V_SYS" = { max_v = 5.5, kind = "power" }
-"+3V3" = { max_v = 3.6, kind = "power" }
-VDDA = { max_v = 3.6, kind = "power" }
-GND = { max_v = 0.0, kind = "ground" }
+# 静态工作范围假设，非台架实测值；VBAT 下限取 ECO 11 V 工况。
+VBAT_RAW = { min_v = 11.0, max_v = 26.0, kind = "battery" }
+"+9V_VTX" = { min_v = 8.5, max_v = 9.5, kind = "power" }
+"+5V_BEC" = { min_v = 4.5, max_v = 5.5, kind = "power" }
+"+5V_SYS" = { min_v = 4.5, max_v = 5.5, kind = "power" }
+"+3V3" = { min_v = 3.0, max_v = 3.6, kind = "power" }
+VDDA = { min_v = 3.0, max_v = 3.6, kind = "power" }
+GND = { min_v = 0.0, max_v = 0.0, kind = "ground" }
 
 [rules.project]
 expected_sheets = ["P1", "P2", "P3", "P4", "P5"]
@@ -53,8 +53,76 @@ allow_single_pin_nets = []
 
 # --- 必连引脚规则 ---
 [[rules.connectivity.required_pin_nets]]
+pin = "U201-9"
+net = "+5V_BEC"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U202-9"
+net = "+9V_VTX"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U201-12"
+net = "FB_5V"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U202-12"
+net = "FB_9V"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U201-18"
+net = "EN_5V"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U202-18"
+net = "EN_9V"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U203-1"
+net = "+5V_SYS"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U203-3"
+net = "+5V_SYS"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U203-2"
+net = "GND"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U203-6"
+net = "GND"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U203-5"
+net = "+3V3"
+critical = true
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U201-17"
+net = "GND"
+critical = true
+reason = "Rev1 5V 路 SYNC/MODE 采用 Auto/DCM/PFM 模式"
+
+[[rules.connectivity.required_pin_nets]]
+pin = "U202-17"
+net = "GND"
+critical = true
+reason = "Rev1 9V 路 SYNC/MODE 采用 Auto/DCM/PFM 模式"
+
+[[rules.connectivity.required_pin_nets]]
 pin = "U1-6"
 net = "+3V3"
+critical = true
 reason = "STM32H743 VBAT 必须接 +3V3，严禁悬空或接电池电压"
 
 [[rules.connectivity.required_pin_nets]]
@@ -65,11 +133,13 @@ reason = "PE15 负责默认常开的 9V 图传电源软控（PINIO1）"
 [[rules.connectivity.required_pin_nets]]
 pin = "U3-9"
 net = "GND"
+critical = true
 reason = "W25Q128JVPIQ (WSON-8) 底部散热焊盘必须接地"
 
 [[rules.connectivity.required_pin_nets]]
 pin = "J1-1"
 net = "+3V3"
+critical = true
 reason = "SWD 5P 纯焊盘调试口线序：1=+3V3"
 
 [[rules.connectivity.required_pin_nets]]
@@ -80,6 +150,7 @@ reason = "SWD 5P 纯焊盘调试口线序：2=SWDIO"
 [[rules.connectivity.required_pin_nets]]
 pin = "J1-3"
 net = "GND"
+critical = true
 reason = "SWD 5P 纯焊盘调试口线序：3=GND"
 
 [[rules.connectivity.required_pin_nets]]
@@ -144,7 +215,7 @@ reason = "LM76003 9V 通道 PGOOD 未使用保持 NC"
 
 [rules.bom]
 # R36 必须贴片以支持 SH1.0-6P 9V 直插；R39/R42/R67/J1 必须保持不进 BOM
-expected_populated = ["R36"]
+expected_populated = ["R36", "U1", "U201", "U202", "U203"]
 expected_dnp = ["R39", "R42", "R67", "J1"]
 # 嘉立创扩展库种类超过该值时给出成本提醒（Warning，不阻断）
 max_extended_rows_warn = 40
@@ -164,17 +235,36 @@ manufacturer_part = "SM08B-SRSS-TB(LF)(SN)"
 reason = "锁定纯表贴无孔项目封装，严禁自动回退为旧 CONN-TH 过孔封装"
 
 [[rules.component_constraints]]
+designator = "U1"
+footprint = "LQFP-100_L14.0-W14.0-P0.50-LS16.0-BL"
+manufacturer_part = "STM32H743VIT6"
+add_into_bom = true
+critical = true
+
+[[rules.component_constraints]]
 designator = "U201"
+footprint = "WQFN-30_L6.0-W4.0-P0.50-BL-EP"
+manufacturer_part = "LM76003RNPR"
+add_into_bom = true
+critical = true
 supplier_part = "C470958"
 reason = "5V BEC 锁定同步降压 LM76003RNPR"
 
 [[rules.component_constraints]]
 designator = "U202"
+footprint = "WQFN-30_L6.0-W4.0-P0.50-BL-EP"
+manufacturer_part = "LM76003RNPR"
+add_into_bom = true
+critical = true
 supplier_part = "C470958"
 reason = "9V BEC 锁定同步降压 LM76003RNPR"
 
 [[rules.component_constraints]]
 designator = "U203"
+footprint = "SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL-EP"
+manufacturer_part = "TLV75733PDYDR"
+add_into_bom = true
+critical = true
 supplier_part = "C22399950"
 reason = "主 3.3V LDO 锁定带散热焊盘 TLV75733PDYDR"
 
@@ -195,6 +285,7 @@ reason = "气压计锁定 SPA06-003（BF 4.5.4 USE_BARO_DPS310 兼容）"
 
 [rules.firmware]
 max_dma_streams = 16
+reserved_dma_streams = [0]  # Plan B1 Bitbang：TIM8_CH1 占用 DMA1 Stream 0
 
 [[rules.firmware.required_defines]]
 name = "FC_TARGET_MCU"
@@ -225,30 +316,40 @@ macro = "MOTOR1_PIN"
 gpio = "PE9"
 mcu_pin = "U1-39"
 net = "M1"
+timer_index = 0
+occurrence = 1
 
 [[rules.firmware.pin_cross_checks]]
 macro = "MOTOR2_PIN"
 gpio = "PE11"
 mcu_pin = "U1-41"
 net = "M2"
+timer_index = 1
+occurrence = 1
 
 [[rules.firmware.pin_cross_checks]]
 macro = "MOTOR3_PIN"
 gpio = "PE13"
 mcu_pin = "U1-43"
 net = "M3"
+timer_index = 2
+occurrence = 1
 
 [[rules.firmware.pin_cross_checks]]
 macro = "MOTOR4_PIN"
 gpio = "PE14"
 mcu_pin = "U1-44"
 net = "M4"
+timer_index = 3
+occurrence = 1
 
 [[rules.firmware.pin_cross_checks]]
 macro = "LED_STRIP_PIN"
 gpio = "PB0"
 mcu_pin = "U1-34"
 net = "LED_STRIP"
+timer_index = 4
+occurrence = 2
 
 [[rules.firmware.pin_cross_checks]]
 macro = "LED0_PIN"

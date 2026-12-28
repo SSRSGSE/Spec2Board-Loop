@@ -1,45 +1,84 @@
-# LM76003RNPR (WQFN-30) 同步降压芯片物理红线卡片
-# 数据来源：TI 官方数据手册 SNVSAQ5 (LM76002/LM76003 3.5V to 60V 3.5A Synchronous Step-Down Converter)
-
 [chip]
 part = "LM76003RNPR"
 aliases = ["LM76003", "LM76003RNPT"]
 package = "WQFN-30"
 verified = true
-source = "TI SNVSAQ5 / https://www.ti.com/cn/lit/ds/symlink/lm76003.pdf"
+source = "cases/h743-fpv-fc/docs/07_Rev1_305_LM76003_Final_ECO.md §1（引自 TI SNVSAK0A Rev A，p.3–5）"
 abs_max_v = 65.0
+abs_max_v_applies_all_pins = false
 notes = [
-  "输入 VIN 耐压高达 60V（绝对最大 65V），适合 4-6S 无人机电池直接降压",
-  "FB 反馈引脚为低压引脚，严禁接 VIN 或高压轨",
-  "底部散热焊盘 EP(Pin 31) 及 PGND/AGND 必须可靠接地"
+  "沿用项目已核算 ECO；本次按 ECO 转录，未独立外部复验原厂手册。65 V 仅为 PVIN 绝对最大值。",
+  "电压比较仅针对已声明电源轨，不验证分压、动态波形或相对 VIN 限值。"
 ]
 
 [[pins]]
 pins = ["20", "21", "22"]
-name = "VIN"
-max_v = 60.0
+name = "PVIN"
+required_connected = true
 min_v = 3.5
-page = "TI SNVSAQ5 Pin Configuration & Section 7.3"
-note = "主电源输入引脚，推荐工作范围 3.5V~60V"
+max_v = 60.0
+page = "SNVSAK0A p.3–5"
+note = "推荐工作范围 3.5–60 V。"
+
+[[pins]]
+pins = ["8"]
+name = "VCC"
+required_connected = true
+must_not_be_ground = true
+max_v = 5.5
+page = "SNVSAK0A p.3–5"
+note = "内部 LDO 输出，需去耦，禁止外部负载，严禁直接落地。"
 
 [[pins]]
 pins = ["9"]
 name = "BIAS"
-max_v = 30.0
-page = "TI SNVSAQ5 Section 7.1"
-note = "内部 LDO 偏置输入，最大推荐电压 30V（通常接自身 5V/9V 输出以提高效率）"
+must_not_be_ground = true
+max_v = 24.0
+page = "SNVSAK0A p.5"
+note = "推荐上限 min(VIN+0.3 V, 24 V)，仅检查固定 24 V 上限；禁止直接落地。"
+
+[[pins]]
+pins = ["10"]
+name = "RT"
+must_not_be_ground = true
+max_v = 5.0
+page = "SNVSAK0A p.5"
+note = "经设定电阻间接接地，引脚网络严禁直接并入地网。"
+
+[[pins]]
+pins = ["11"]
+name = "SS/TRK"
+must_not_be_ground = true
+max_v = 5.0
+page = "SNVSAK0A p.5"
+note = "经软启动电容间接接地，引脚网络严禁直接并入地网。"
 
 [[pins]]
 pins = ["12"]
 name = "FB"
-max_v = 5.5
-page = "TI SNVSAQ5 Section 7.1"
-note = "误差放大器反馈端，绝对上限仅 5.5V"
+must_not_be_ground = true
+max_v = 5.0
+page = "SNVSAK0A p.5"
+note = "分压反馈点，经电阻网络间接接地，引脚网络严禁直接并入地网。"
 
 [[pins]]
-pins = ["7", "13", "14", "15", "17", "19", "23", "24", "25", "26", "27", "28", "29", "30", "31"]
-name = "GND/PGND/AGND/EP"
+pins = ["17"]
+name = "SYNC/MODE"
+required_connected = true
+max_v = 5.5
+page = "SNVSAK0A p.3–5"
+note = "不可悬空；接地、逻辑高或外部同步由板级策略决定。"
+
+[[pins]]
+pins = ["13", "14", "15", "24", "25", "26", "31"]
+name = "AGND/PGND/EP"
+required_connected = true
 must_be_ground = true
-max_v = 0.3
-page = "TI SNVSAQ5 Pin Configuration (RNP WQFN-30)"
-note = "功率地、模拟地、NC 接地脚与底部散热焊盘必须接 GND"
+page = "SNVSAK0A p.3–4"
+
+[[pins]]
+pins = ["7", "19", "23", "27", "28", "29", "30"]
+name = "NC"
+must_be_ground = true
+page = "SNVSAK0A p.3–4"
+note = "按项目 ECO，若连接仅接地铜，不接信号。"

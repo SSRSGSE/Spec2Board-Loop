@@ -53,8 +53,8 @@ def prompt_chip_card_policy(
     """首次运行或交互修改时，向用户展示芯片卡片策略选项并返回所选值。"""
     output_fn("")
     output_fn("【首次运行设置】请选择芯片红线卡片的校验方式（后续可随时用 `spec2board config` 修改）：")
-    output_fn("  [1] 免人工转正（auto，推荐）：自动抽取的芯片卡片直接生效做红线拦截，不打断流程")
-    output_fn("  [2] 严格复核模式（strict）：新卡片仅作风险提示，需人工对照手册改 verified = true 后才阻断")
+    output_fn("  [1] 自动采用可用卡片（auto，推荐）：仅对已声明具体引脚的红线作阻断检查；无引脚规则的草稿不代表已覆盖")
+    output_fn("  [2] 严格复核模式（strict）：未将卡片 verified = true 前仅作风险提示；具体引脚规则仍需先核对手册")
     while True:
         try:
             choice = input_fn("请输入选项 1 或 2（直接回车默认选 1）：").strip()

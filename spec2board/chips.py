@@ -13,13 +13,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import re
 import tomllib
-from typing import Any
 import urllib.error
 import urllib.request
 
+from .atomic import atomic_write
 from .models import Component
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -38,6 +39,9 @@ class ChipPinLimit:
     max_v: float | None = None
     min_v: float | None = None
     must_be_ground: bool = False
+    required_connected: bool = False
+    role: str = ""
+    must_not_be_ground: bool = False
     five_v_tolerant: bool | None = None
     page: str = ""
     note: str = ""
@@ -54,6 +58,8 @@ class ChipCard:
     card_path: Path
     aliases: list[str] = field(default_factory=list)
     abs_max_v: float | None = None
+    abs_max_v_applies_all_pins: bool = False
+    voltage_hints: list[float] = field(default_factory=list)
     pin_limits: list[ChipPinLimit] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -75,10 +81,51 @@ def discover_chip_dirs(spec_path: Path | None = None) -> list[Path]:
     return dirs
 
 
+def finite_voltage(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _validate_card(data: dict) -> None:
+    chip = data.get("chip")
+    if not isinstance(chip, dict) or not isinstance(chip.get("part"), str) or not chip["part"].strip():
+        raise ValueError("必须声明非空字符串 chip.part")
+    limits = data.get("pins", [])
+    if not isinstance(limits, list) or not all(isinstance(item, dict) for item in limits):
+        raise ValueError("pins 必须为 [[pins]] 表数组")
+    for key in ("aliases", "notes", "voltage_hints"):
+        values = chip.get(key, [])
+        if not isinstance(values, list) or any(
+            not (finite_voltage(v) if key == "voltage_hints" else isinstance(v, str)) for v in values
+        ):
+            raise ValueError(f"chip.{key} 数组或元素类型错误")
+    for table in [chip, *limits]:
+        for key in ("verified", "abs_max_v_applies_all_pins", "must_be_ground", "required_connected", "must_not_be_ground", "five_v_tolerant"):
+            if key in table and type(table[key]) is not bool:
+                raise ValueError(f"{key} 必须是布尔值")
+        for key in ("min_v", "max_v", "abs_max_v"):
+            if key in table and not finite_voltage(table[key]):
+                raise ValueError(f"{key} 必须是有限数值")
+        if table.get("min_v", -math.inf) > table.get("max_v", math.inf):
+            raise ValueError("min_v 不能大于 max_v")
+        for key in ("name", "source", "package", "note", "page", "role"):
+            if key in table and not isinstance(table[key], str):
+                raise ValueError(f"{key} 必须是字符串")
+    for item in limits:
+        pins = item.get("pins", [item.get("pin")])
+        if not isinstance(pins, list) or not pins or any(
+            type(pin) not in (str, int) or not str(pin).strip() or str(pin).strip() != str(pin) for pin in pins
+        ):
+            raise ValueError("pins 必须为非空引脚编号数组")
+
+
 def load_chip_card(path: Path) -> ChipCard:
     """从单个 .toml 卡片文件加载 ChipCard。"""
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    chip = data.get("chip") or {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        _validate_card(data)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+    chip = data["chip"]
     part = str(chip.get("part") or path.stem)
     pin_limits: list[ChipPinLimit] = []
     for item in data.get("pins") or []:
@@ -93,6 +140,9 @@ def load_chip_card(path: Path) -> ChipCard:
                 max_v=float(item["max_v"]) if item.get("max_v") is not None else None,
                 min_v=float(item["min_v"]) if item.get("min_v") is not None else None,
                 must_be_ground=bool(item.get("must_be_ground", False)),
+                required_connected=item.get("required_connected") is True,
+                role=item.get("role", ""),
+                must_not_be_ground=item.get("must_not_be_ground", False),
                 five_v_tolerant=item.get("five_v_tolerant"),
                 page=str(item.get("page", "")),
                 note=str(item.get("note", "")),
@@ -107,6 +157,8 @@ def load_chip_card(path: Path) -> ChipCard:
         card_path=path.resolve(),
         aliases=[str(a) for a in (chip.get("aliases") or [])],
         abs_max_v=float(chip["abs_max_v"]) if chip.get("abs_max_v") is not None else None,
+        abs_max_v_applies_all_pins=chip.get("abs_max_v_applies_all_pins") is True,
+        voltage_hints=[float(v) for v in chip.get("voltage_hints", [])],
         pin_limits=pin_limits,
         notes=[str(n) for n in (chip.get("notes") or [])],
     )
@@ -146,7 +198,11 @@ def resolve_datasheet_url(component: Component) -> str:
                 return pdf_url
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             pass
-    return ds
+    return ""
+
+
+def _toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _extract_pdf_hints(pdf_path: Path) -> tuple[float | None, list[str]]:
@@ -195,41 +251,31 @@ def fetch_and_create_card(
         return None, f"{part} 未在网表或 LCSC 中找到可用手册链接"
 
     pdf_path = cache_dir / f"{safe_name}.pdf"
-    downloaded = False
-    if not pdf_path.is_file() or pdf_path.stat().st_size < 1024:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    cached = pdf_path.read_bytes() if pdf_path.is_file() else b""
+    if not (cached.startswith(b"%PDF-") and b"%%EOF" in cached[-1024:]):
         try:
-            req = urllib.request.Request(url, headers=headers)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=15) as resp:
                 raw = resp.read()
-            if raw.startswith(b"%PDF"):
-                pdf_path.write_bytes(raw)
-                downloaded = True
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if not raw.startswith(b"%PDF-") or b"%%EOF" not in raw[-1024:]:
+                return None, f"下载 {part} 手册失败：响应不是完整 PDF"
+            atomic_write(pdf_path, raw)
+        except (OSError, ValueError) as exc:
             return None, f"下载 {part} 手册失败: {exc}"
-    else:
-        downloaded = True
 
-    abs_max_v, notes = _extract_pdf_hints(pdf_path) if downloaded else (
-        None,
-        [f"链接 {url} 返回非直接 PDF 页面，请在本地保存手册后补充 [[pins]]。"],
-    )
-
+    hint, notes = _extract_pdf_hints(pdf_path)
     card_path = chips_dir / f"{safe_name}.toml"
     lines = [
-        f"# 自动生成的芯片红线卡片：{part}",
-        "# 默认在 auto 模式下直接生效；如需人工签字转正（供 --strict-cards 使用），核对后将 verified 改为 true。",
+        "# 手册草稿：电压线索不作阻断依据，请按引脚补充红线。",
         "[chip]",
-        f'part = "{part}"',
-        f'package = "{component.footprint}"',
+        f"part = {_toml_string(part)}",
+        f"package = {_toml_string(component.footprint)}",
         "verified = false",
-        f'source = "{url}"',
-        f'lcsc_part = "{component.supplier_part}"',
+        f"source = {_toml_string(url)}",
+        f"lcsc_part = {_toml_string(component.supplier_part)}",
+        f"voltage_hints = {[] if hint is None else [hint]}",
+        "notes = [" + ", ".join(_toml_string(note) for note in notes) + "]",
     ]
-    if abs_max_v is not None:
-        lines.append(f"abs_max_v = {abs_max_v}")
-    notes_literal = ", ".join(json.dumps(n, ensure_ascii=False) for n in notes)
-    lines.append(f"notes = [{notes_literal}]")
     lines.append("")
     lines.append("# 按需补充具体引脚物理红线示例：")
     lines.append("# [[pins]]")
@@ -240,5 +286,7 @@ def fetch_and_create_card(
     lines.append('# note = "绝对最大额定值"')
     lines.append("")
 
-    card_path.write_text("\n".join(lines), encoding="utf-8")
-    return load_chip_card(card_path), f"已生成卡片 {card_path.name}（PDF={'已缓存' if downloaded else '未直接获取'}）"
+    text = "\n".join(lines)
+    _validate_card(tomllib.loads(text))
+    atomic_write(card_path, text.encode("utf-8"))
+    return load_chip_card(card_path), f"已生成卡片 {card_path.name}（PDF 已缓存）"

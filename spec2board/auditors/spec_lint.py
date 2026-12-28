@@ -11,9 +11,10 @@
 
 from __future__ import annotations
 
-from ..chips import ChipCard, load_chip_library
+from ..chips import ChipCard, ChipPinLimit, finite_voltage, load_chip_card, load_chip_library
 from ..models import AuditContext, Finding, Severity
 from .base import BaseAuditor
+from .firmware_audit import GPIO_PATTERN, pin_alias_groups
 
 
 class SpecLintAuditor(BaseAuditor):
@@ -67,9 +68,11 @@ class SpecLintAuditor(BaseAuditor):
                 )
             )
 
+        forbidden: dict[str, set[str]] = {}
         for item in conn.get("forbidden_pin_nets") or []:
             pin = str(item.get("pin", "")).strip()
             forb_nets = {str(n).strip() for n in (item.get("nets") or []) if n}
+            forbidden.setdefault(pin, set()).update(forb_nets)
             if pin in req_map and req_map[pin] in forb_nets:
                 findings.append(
                     Finding(
@@ -113,11 +116,99 @@ class SpecLintAuditor(BaseAuditor):
                 )
             )
 
-        for item in fw.get("pin_cross_checks") or []:
+        macros: set[str] = set()
+        define_rules = fw.get("required_defines", [])
+        if not isinstance(define_rules, list):
+            findings.append(Finding("SPEC_FW_INVALID_DEFINE", self.name, Severity.ERROR,
+                                    "required_defines 必须是表数组",
+                                    f"实际类型为 {type(define_rules).__name__}。", ["required_defines"]))
+            define_rules = []
+        for item in define_rules:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+                findings.append(Finding("SPEC_FW_INVALID_DEFINE", self.name, Severity.ERROR,
+                                        "required_defines 条目无效",
+                                        "每个条目必须是含非空字符串 name 的 [[rules.firmware.required_defines]] 表。",
+                                        ["required_defines"]))
+                continue
+            name = item["name"]
+            if name in macros:
+                findings.append(Finding("SPEC_FW_DUPLICATE_MACRO", self.name, Severity.ERROR,
+                                        f"重复的固件规则 {name}", "同一宏只能声明一次。", [name]))
+            macros.add(name)
+        by_gpio: dict[str, tuple[str, str]] = {}
+        by_pin: dict[str, tuple[str, str]] = {}
+        by_net: dict[str, tuple[str, str]] = {}
+        identical: dict[tuple[str, str, str], str] = {}
+        fw_assignments: dict[str, str] = {}
+        checks = fw.get("pin_cross_checks")
+        if checks is None:
+            checks = []
+        elif not isinstance(checks, list):
+            findings.append(Finding("SPEC_FW_INVALID_PIN_CHECK", self.name, Severity.ERROR,
+                                    "pin_cross_checks 必须是表数组",
+                                    f"实际类型为 {type(checks).__name__}。", ["pin_cross_checks"]))
+            checks = []
+        fw_gpio_owners: dict[str, set[str]] = {}
+        if ctx.firmware is not None and not ctx.firmware.parse_errors:
+            for macro_name, value in ctx.firmware.defines.items():
+                if GPIO_PATTERN.fullmatch(value):
+                    fw_gpio_owners.setdefault(value, set()).add(macro_name)
+        alias_groups = pin_alias_groups(checks)
+        reconciled_macros = {str(c.get("macro", "")).strip() for c in checks
+                             if isinstance(c, dict) and isinstance(c.get("macro"), str)}
+        for pos, item in enumerate(checks):
+            if not isinstance(item, dict):
+                findings.append(Finding(
+                    "SPEC_FW_INVALID_PIN_CHECK", self.name, Severity.ERROR,
+                    f"pin_cross_checks[{pos}] 对账条目无效",
+                    "每个对账条目必须是 [[rules.firmware.pin_cross_checks]] 表。",
+                    [f"pin_cross_checks[{pos}]"],
+                    "先修正规格中的引脚对账规则。",
+                ))
+                continue
+            macro = str(item.get("macro", ""))
+            gpio = str(item.get("gpio", ""))
             mcu_pin = str(item.get("mcu_pin", "")).strip()
             fw_net = str(item.get("net", "")).strip()
-            if not mcu_pin:
-                continue
+            issues = []
+            if not GPIO_PATTERN.fullmatch(gpio) or not mcu_pin or not fw_net or not macro:
+                issues.append("非法 GPIO（须为 P<端口A-K><0-15> 规范格式，无前导零）或映射字段为空")
+            if macro in macros:
+                issues.append(f"重复宏 {macro}")
+            macros.add(macro)
+            identical_key = (gpio, mcu_pin, fw_net)
+            alias_members = alias_groups.get(identical_key, set())
+            if (identical_key in identical and identical[identical_key] != macro
+                    and not {macro, identical[identical_key]} <= alias_members):
+                issues.append(f"与宏 {identical[identical_key]} 共享完全相同的映射（不同宏不得复用同一 GPIO/物理脚/网络）")
+            identical.setdefault(identical_key, macro)
+            occupants = sorted(fw_gpio_owners.get(gpio, set()) - {macro} - (alias_members - {macro}))
+            for occupant in occupants:
+                if occupant in reconciled_macros:
+                    issues.append(f"{gpio} 已被对账宏 {occupant} 占用（未声明 allow_alias 例外或映射不一致）")
+                else:
+                    issues.append(f"{gpio} 已被未纳入对账表的固件宏 {occupant} 占用")
+            if ctx.netlist is not None:
+                label = ctx.netlist.pin_labels.get(mcu_pin, "")
+                label_gpio = label.rsplit("-", 1)[-1] if "-" in label else ""
+                if label_gpio and GPIO_PATTERN.fullmatch(label_gpio) and label_gpio != gpio:
+                    issues.append(f"网表引脚标签 {label} 表明 {mcu_pin} 实际 GPIO 为 {label_gpio}，与规格 {gpio} 不符")
+            if by_gpio.setdefault(gpio, (mcu_pin, fw_net)) != (mcu_pin, fw_net):
+                issues.append(f"{gpio} 已对应 {by_gpio[gpio]}")
+            if by_pin.setdefault(mcu_pin, (gpio, fw_net)) != (gpio, fw_net):
+                issues.append(f"{mcu_pin} 已对应 {by_pin[mcu_pin]}")
+            if by_net.setdefault(fw_net, (gpio, mcu_pin)) != (gpio, mcu_pin):
+                issues.append(f"{fw_net} 已对应 {by_net[fw_net]}")
+            if fw_net in forbidden.get(mcu_pin, set()):
+                issues.append(f"{mcu_pin} 禁连 {fw_net}")
+            if issues:
+                findings.append(Finding(
+                    "SPEC_FW_MAPPING_CONFLICT", self.name, Severity.ERROR,
+                    f"任务书固件映射冲突：{macro} / {gpio} / {mcu_pin} / {fw_net}", "；".join(issues),
+                    [macro, gpio, mcu_pin, fw_net], "先核对任务书，禁止据此修改固件或原理图。",
+                ))
+            if req_map.get(mcu_pin) != fw_net:
+                fw_assignments[mcu_pin] = fw_net
             if mcu_pin in nc_pins:
                 findings.append(
                     Finding(
@@ -146,20 +237,72 @@ class SpecLintAuditor(BaseAuditor):
         # ========================
         # 2. 芯片物理红线自检（本地卡片缓存）
         # ========================
-        chip_library = load_chip_library(ctx.spec_path)
-        rails = ctx.spec.get("rails") or {}
+        try:
+            chip_library = load_chip_library(ctx.spec_path)
+        except (OSError, ValueError) as exc:
+            findings.append(Finding("SPEC_INVALID_CHIP_CARD", self.name, Severity.ERROR,
+                                    "芯片卡片格式无效，无法完成红线检查", str(exc), ["chips"]))
+            chip_library = {}
+        rails = ctx.spec.get("rails", {})
+        if not isinstance(rails, dict):
+            findings.append(Finding("SPEC_INVALID_RAIL", self.name, Severity.ERROR,
+                                    "[rails] 必须是电源轨表", "电源轨声明类型无效。", ["rails"]))
+            rails = {}
+        for name, rail in rails.items():
+            if not isinstance(rail, dict):
+                rail = {}
+            low, high = rail.get("min_v"), rail.get("max_v")
+            if (not finite_voltage(low) or not finite_voltage(high) or low > high
+                    or (str(rail.get("kind", "")).lower() == "ground" and high > 0.3)):
+                findings.append(Finding(
+                    "SPEC_INVALID_RAIL", self.name, Severity.ERROR, f"电源轨 {name} 电压范围无效",
+                    f"min_v={low!r}, max_v={high!r}；必须为有限数且 min_v <= max_v，地轨最高不超过 0.3 V。",
+                    [name], "核对电源轨的类型和工作电压范围。",
+                ))
         policy = ctx.chip_card_policy
         strict_mode = policy == "strict"
 
         ic_parts: dict[str, str] = {}
-        for ref, part in (ctx.spec.get("chips") or {}).items():
-            ic_parts[str(ref)] = str(part)
+        explicit_refs: dict[str, str] = {}
+        explicit_chips = ctx.spec.get("chips") or {}
+        if not isinstance(explicit_chips, dict):
+            findings.append(Finding("SPEC_INVALID_CHIP_ASSIGNMENT", self.name, Severity.ERROR,
+                                    "[chips] 必须是位号 -> 型号映射表",
+                                    f"实际类型为 {type(explicit_chips).__name__}。", ["chips"]))
+            explicit_chips = {}
+        for ref, part in explicit_chips.items():
+            model = str(part).strip()
+            ic_parts[str(ref)] = model
+            explicit_refs[str(ref)] = model
         if ctx.netlist is not None:
             for ref, comp in ctx.netlist.components.items():
                 if ref.startswith("U") and ref not in ic_parts:
                     model = comp.manufacturer_part or comp.part_type
                     if model:
                         ic_parts[ref] = model
+        # 显式指定的卡片必须解析到实际器件的同一张卡，否则正式红线被静默关闭；
+        # 型号统一 strip 规范化后比较与查卡；一致且实际器件有卡片时直接使用实际卡片，
+        # 错配时阻断并回退到真实型号卡片继续执行红线检查（避免错配同时掩盖断开/短地）。
+        if ctx.netlist is not None:
+            for ref, model in sorted(explicit_refs.items()):
+                comp = ctx.netlist.components.get(ref)
+                real = (comp.manufacturer_part or comp.part_type or "").strip() if comp else ""
+                if not real:
+                    continue
+                card_real = chip_library.get(real.upper())
+                card_explicit = chip_library.get(model.upper())
+                same = model.upper() == real.upper() or (card_real is not None and card_explicit is card_real)
+                if same:
+                    if card_real is not None:
+                        ic_parts[ref] = real
+                    continue
+                findings.append(Finding(
+                    "SPEC_CHIP_ASSIGNMENT_MISMATCH", self.name, Severity.ERROR,
+                    f"任务书显式指定 {ref} 为 {model}，与实际器件 {real} 不是同一张红线卡",
+                    "BOM/网表型号完全正确时，错误的规格卡片指定会静默关闭正式芯片红线保护。",
+                    [ref, model], "修正或删除 [chips] 中的错误指定，让卡片与实际器件一致。",
+                ))
+                ic_parts[ref] = real
 
         matched_cards: dict[str, ChipCard] = {}
         missing_cards: list[str] = []
@@ -188,145 +331,98 @@ class SpecLintAuditor(BaseAuditor):
                     )
                 )
 
-        def _check_pin_assignment(
-            *,
-            source_kind: str,
-            ref: str,
-            pin_no: str,
-            net_name: str,
-            card: ChipCard,
-            limit_name: str,
-            max_v: float | None,
-            must_be_ground: bool,
-            page: str,
-            note: str,
-        ) -> None:
-            rail_info = rails.get(net_name)
-            if not isinstance(rail_info, dict):
-                return
-            rail_v = rail_info.get("max_v")
-            rail_kind = str(rail_info.get("kind", "")).lower()
-            sev = Severity.WARNING if (strict_mode and not card.verified) else Severity.ERROR
-            card_tag = "人工已复核卡片" if card.verified else "自动抽取卡片"
-            pin_id = f"{ref}-{pin_no}"
-
-            if must_be_ground and rail_kind != "ground":
-                findings.append(
-                    Finding(
-                        rule_id="SPEC_CHIP_GROUND_VIOLATION" if source_kind == "spec" else "CHIP_NETLIST_GROUND_VIOLATION",
-                        auditor=self.name,
-                        severity=sev,
-                        title=f"{'任务书' if source_kind == 'spec' else '网表'}违反芯片接地红线：{pin_id}({limit_name}) 接到了 {net_name}",
-                        detail=(
-                            f"依据 {card.part}({card_tag}，{page or '手册'})，{pin_id} 必须接地(ground)，"
-                            f"但当前分配给了非地网络 {net_name}({rail_kind or 'unknown'})。{note}"
-                        ),
-                        targets=[pin_id, net_name, card.part],
-                        suggestion=f"将 {pin_id} 改接到 GND，并检查是否存在原理图或任务书写错。",
-                    )
-                )
-
-            if max_v is not None and rail_v is not None and float(rail_v) > float(max_v):
-                findings.append(
-                    Finding(
-                        rule_id="SPEC_CHIP_OVERVOLTAGE" if source_kind == "spec" else "CHIP_NETLIST_OVERVOLTAGE",
-                        auditor=self.name,
-                        severity=sev,
-                        title=f"{'任务书' if source_kind == 'spec' else '网表'}违反芯片耐压红线：{pin_id}({limit_name}) 接入 {net_name}({rail_v}V > {max_v}V)",
-                        detail=(
-                            f"依据 {card.part}({card_tag}，{page or '手册'})，{pin_id} 允许上限为 {max_v}V，"
-                            f"但网络 {net_name} 声明最高电压为 {rail_v}V。{note}"
-                        ),
-                        targets=[pin_id, net_name, card.part],
-                        suggestion=f"立即检查 {pin_id} 的电源域设计，切勿将 {rail_v}V 网络接到最高耐压 {max_v}V 的引脚。",
-                    )
-                )
-
-        checked_chip_pins = 0
+        checked: set[str] = set()
+        undeclared: set[str] = set()
+        uncovered: set[str] = set()
+        actual = ctx.netlist.pin_to_net if ctx.netlist else {}
+        assigned = req_map.keys() | actual.keys() | fw_assignments.keys()
         for ref, card in sorted(matched_cards.items()):
-            covered_pins: set[str] = set()
-            for limit in card.pin_limits:
-                for pin_no in limit.pins:
-                    covered_pins.add(pin_no)
-                    pin_id = f"{ref}-{pin_no}"
-                    checked_chip_pins += 1
-                    if pin_id in req_map:
-                        _check_pin_assignment(
-                            source_kind="spec",
-                            ref=ref,
-                            pin_no=pin_no,
-                            net_name=req_map[pin_id],
-                            card=card,
-                            limit_name=limit.name,
-                            max_v=limit.max_v,
-                            must_be_ground=limit.must_be_ground,
-                            page=limit.page,
-                            note=limit.note,
-                        )
-                    if ctx.netlist is not None and pin_id in ctx.netlist.pin_to_net:
-                        _check_pin_assignment(
-                            source_kind="netlist",
-                            ref=ref,
-                            pin_no=pin_no,
-                            net_name=ctx.netlist.pin_to_net[pin_id],
-                            card=card,
-                            limit_name=limit.name,
-                            max_v=limit.max_v,
-                            must_be_ground=limit.must_be_ground,
-                            page=limit.page,
-                            note=limit.note,
-                        )
+            comp = ctx.netlist.components.get(ref) if ctx.netlist else None
+            mounted = comp is not None and (comp.add_into_bom or (ctx.bom and ref in ctx.bom.by_designator))
+            severity = Severity.WARNING if strict_mode and not card.verified else Severity.ERROR
+            limits = list(card.pin_limits)
+            modeled = {f"{ref}-{pin}" for limit in limits for pin in limit.pins}
+            unknown = {pin for pin in assigned if pin.startswith(f"{ref}-")} - modeled
+            if card.abs_max_v_applies_all_pins and card.abs_max_v is not None:
+                limits.append(ChipPinLimit(
+                    [pin.split("-", 1)[1] for pin in sorted(unknown)], "整芯上限",
+                    max_v=card.abs_max_v, page="abs_max_v",
+                ))
+            else:
+                uncovered.update(unknown)
 
-            # 整芯片 abs_max_v 兜底：让刚自动抽出来的卡片无需手写 [[pins]] 也能立刻防整芯过压
-            if card.abs_max_v is not None:
-                prefix = f"{ref}-"
-                candidate_pins: set[str] = set()
-                for pin_id in req_map:
-                    if pin_id.startswith(prefix):
-                        candidate_pins.add(pin_id[len(prefix):])
-                if ctx.netlist is not None:
-                    for pin_id in ctx.netlist.pin_to_net:
-                        if pin_id.startswith(prefix):
-                            candidate_pins.add(pin_id[len(prefix):])
-                for pin_no in sorted(candidate_pins - covered_pins):
-                    pin_id = f"{ref}-{pin_no}"
-                    checked_chip_pins += 1
-                    if pin_id in req_map:
-                        _check_pin_assignment(
-                            source_kind="spec",
-                            ref=ref,
-                            pin_no=pin_no,
-                            net_name=req_map[pin_id],
-                            card=card,
-                            limit_name="整芯耐压上限",
-                            max_v=card.abs_max_v,
-                            must_be_ground=False,
-                            page="abs_max_v",
-                            note="自动抽取的整芯电压上限兜底检查。",
-                        )
-                    if ctx.netlist is not None and pin_id in ctx.netlist.pin_to_net:
-                        _check_pin_assignment(
-                            source_kind="netlist",
-                            ref=ref,
-                            pin_no=pin_no,
-                            net_name=ctx.netlist.pin_to_net[pin_id],
-                            card=card,
-                            limit_name="整芯耐压上限",
-                            max_v=card.abs_max_v,
-                            must_be_ground=False,
-                            page="abs_max_v",
-                            note="自动抽取的整芯电压上限兜底检查。",
-                        )
+            for limit in limits:
+                for pin in limit.pins:
+                    pin_id = f"{ref}-{pin}"
+                    if mounted and limit.required_connected and pin_id not in actual:
+                        checked.add(pin_id)
+                        findings.append(Finding(
+                            "CHIP_NETLIST_REQUIRED_NC", self.name, severity,
+                            f"必接脚 {pin_id} ({limit.name}) 悬空",
+                            f"{card.part} {limit.page}：贴装器件的必接脚未出现在网表。{limit.note}",
+                            [pin_id, card.part], "核对引脚和供电域，确认后补齐连接并重新导出。",
+                        ))
+                    supply = limit.required_connected and (
+                        (limit.min_v is not None and limit.min_v > 0)
+                        or limit.role.lower() in {"power", "power_input", "supply", "supply_input", "power_in"}
+                    )
+                    for prefix, source, assignments in (
+                        ("SPEC_CHIP", "任务书", req_map), ("SPEC_CHIP", "固件映射", fw_assignments),
+                        ("CHIP_NETLIST", "网表", actual),
+                    ):
+                        net = assignments.get(pin_id)
+                        if net is None:
+                            continue
+                        rail = rails.get(net)
+                        if not isinstance(rail, dict):
+                            undeclared.add(net)
+                            rail = {}
+                        kind = str(rail.get("kind", "")).lower()
+                        low, high = rail.get("min_v"), rail.get("max_v")
+                        low = low if finite_voltage(low) else None
+                        high = high if finite_voltage(high) else None
+                        if not (limit.must_be_ground or limit.must_not_be_ground or supply
+                                or (limit.min_v is not None and kind == "ground")
+                                or (high is not None and (limit.max_v is not None or limit.min_v is not None))):
+                            continue
+                        checked.add(pin_id)
+                        violation = None
+                        if limit.must_be_ground and kind != "ground":
+                            violation = "GROUND_VIOLATION", "必须连接 [rails] 中 kind=ground 的地轨"
+                        elif limit.must_not_be_ground and kind == "ground":
+                            violation = "SHORT_TO_GROUND", "禁止短接地轨（功能/电源网络短路到地）"
+                        elif (supply or limit.min_v is not None) and kind == "ground":
+                            violation = "UNDERVOLTAGE", "电源脚短接地轨"
+                        elif limit.min_v is not None and high is not None and (low if low is not None else high) < limit.min_v:
+                            violation = "UNDERVOLTAGE", f"电压范围 {low}–{high} V 不满足下限 {limit.min_v} V"
+                        elif limit.max_v is not None and high is not None and high > limit.max_v:
+                            violation = "OVERVOLTAGE", f"过压：{high}V > {limit.max_v}V"
+                        elif supply and (low is None or high is None or low <= 0 or low > high or kind not in {"power", "battery"}):
+                            violation = "INVALID_SUPPLY", "必接电源脚需要已声明且有效的正电源轨电压范围"
+                        if violation:
+                            code, reason = violation
+                            findings.append(Finding(
+                                f"{prefix}_{code}", self.name, severity,
+                                f"{source}：{pin_id} ({limit.name}) 接到 {net}，{reason}",
+                                f"{card.part} {limit.page}：{reason}。{limit.note}",
+                                [pin_id, net, card.part], f"核对 {pin_id} 的电源域、任务书及原理图连接。",
+                            ))
 
-        if missing_cards:
+        with_rules = {ref for ref, card in matched_cards.items() if any(
+            limit.must_be_ground or limit.must_not_be_ground or limit.required_connected
+            or limit.min_v is not None or limit.max_v is not None
+            for limit in card.pin_limits
+        )}
+        drafts = [ref for ref in matched_cards if ref not in with_rules]
+        if missing_cards or drafts:
             findings.append(
                 Finding(
                     rule_id="CHIP_CARDS_PARTIAL_COVERAGE",
                     auditor=self.name,
                     severity=Severity.INFO,
-                    title=f"部分 IC 尚未缓存芯片红线卡片（已覆盖 {len(matched_cards)}/{len(ic_parts)} 颗）",
-                    detail=f"未建卡 IC: {', '.join(missing_cards)}。",
-                    targets=missing_cards,
+                    title=f"具有逐脚规则的 IC：{len(with_rules)}/{len(ic_parts)} 颗",
+                    detail=f"未建卡：{', '.join(missing_cards) or '无'}；无逐脚规则：{', '.join(drafts) or '无'}。",
+                    targets=missing_cards + drafts,
                     suggestion="如需为新芯片按需拉手册建卡，可运行 `python -m spec2board chip fetch <spec.toml>`。",
                 )
             )
@@ -335,7 +431,12 @@ class SpecLintAuditor(BaseAuditor):
             "rails_declared": len(rails),
             "ics_total": len(ic_parts),
             "chip_cards_matched": len(matched_cards),
-            "chip_pins_checked": checked_chip_pins,
+            "chip_cards_with_pin_rules": len(with_rules),
+            "chip_cards_without_pin_rules": len(drafts),
+            "chip_cards_blocking": sum(not strict_mode or matched_cards[ref].verified for ref in with_rules),
+            "chip_pins_checked": len(checked),
+            "chip_undeclared_nets": len(undeclared),
+            "chip_pins_uncovered": len(uncovered),
             "missing_chip_cards": len(missing_cards),
             "card_policy": policy,
         }

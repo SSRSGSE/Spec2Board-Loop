@@ -23,12 +23,17 @@ class BomAuditor(BaseAuditor):
         nl = ctx.netlist
         rules = ctx.spec.get("rules") or {}
         bom_rules = rules.get("bom") or {}
-        findings: list[Finding] = []
+        findings = [
+            Finding(f"BOM_{issue.code}", self.name, Severity.ERROR,
+                    f"BOM 第 {issue.line} 行解析错误", issue.detail, issue.targets,
+                    "检查 BOM 导出文件的 Quantity 列。")
+            for issue in bom.parse_errors
+        ]
 
         # 1. BOM 行内数量与 C 码格式检查
         seen_refs: set[str] = set()
         for row in bom.rows:
-            if row.quantity != len(row.designators):
+            if row.quantity and row.quantity != len(row.designators):
                 findings.append(
                     Finding(
                         rule_id="BOM_QTY_MISMATCH",

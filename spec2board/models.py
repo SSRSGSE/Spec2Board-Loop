@@ -39,6 +39,14 @@ class Component:
 
 
 @dataclass(slots=True)
+class ParseIssue:
+    code: str
+    line: int
+    detail: str
+    targets: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class NetlistData:
     """解析后的完整网表数据。"""
 
@@ -47,6 +55,8 @@ class NetlistData:
     components: dict[str, Component]
     nets: dict[str, list[str]]        # net_name -> ["U1-6", "C1-1", ...]
     pin_to_net: dict[str, str]        # "U1-6" -> "+3V3"
+    parse_errors: list[ParseIssue] = field(default_factory=list)
+    pin_labels: dict[str, str] = field(default_factory=dict)  # "U1-1" -> "STM32H743VIT6-PE2"
 
 
 @dataclass(slots=True)
@@ -72,6 +82,7 @@ class BomData:
     source: Path
     rows: list[BomRow]
     by_designator: dict[str, BomRow]
+    parse_errors: list[ParseIssue] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -96,6 +107,11 @@ class FirmwareConfigData:
     defines: dict[str, str]            # 宏名 -> 值（无值宏为空字符串）
     timer_pin_map: list[tuple[int, str, int, int]]  # (index, gpio, occurrence, dma_opt)
     dma_options: dict[str, int]        # 如 {"SPI1_RX_DMA_OPT": 1, ...}
+    define_lines: dict[str, int] = field(default_factory=dict)
+    value_spans: dict[str, tuple[int, int]] = field(default_factory=dict)
+    unsafe_macros: set[str] = field(default_factory=set)
+    parse_errors: list[ParseIssue] = field(default_factory=list)
+    has_active_include: bool = False
 
 
 @dataclass(slots=True)
