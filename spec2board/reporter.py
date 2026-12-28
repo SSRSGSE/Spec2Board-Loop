@@ -27,6 +27,14 @@ def format_markdown(report: AuditReport) -> str:
         "",
     ]
 
+    sl = report.metrics.get("spec_lint")
+    if sl:
+        lines.append(
+            f"- **任务书与芯片红线自检**：电源轨 {sl['rails_declared']} 条，"
+            f"命中芯片卡片 {sl['chip_cards_matched']}/{sl['ics_total']} 颗，"
+            f"已核对物理引脚 {sl['chip_pins_checked']} 处（卡片策略：`{sl['card_policy']}`）"
+        )
+
     nl = report.metrics.get("netlist")
     if nl:
         lines.append(

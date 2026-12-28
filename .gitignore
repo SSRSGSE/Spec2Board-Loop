@@ -35,3 +35,5 @@ bf452_src/
 *.bak
 *_backup/
 *.tmp
+.spec2board_cache/
+.spec2board_config.json

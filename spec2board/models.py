@@ -135,6 +135,7 @@ class AuditContext:
     eprj3: Eprj3ProjectData | None = None
     firmware: FirmwareConfigData | None = None
     online: bool = False
+    chip_card_policy: str = "auto"
     metrics: dict[str, Any] = field(default_factory=dict)
 
 

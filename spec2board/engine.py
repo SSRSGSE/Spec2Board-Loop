@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .auditors import BaseAuditor, default_auditors
+from .config import resolve_chip_card_policy
 from .models import AuditContext, AuditReport, Finding, Severity
 from .parsers import (
     parse_betaflight_config,
@@ -20,6 +21,7 @@ def run_audit(
     spec_path: str | Path,
     *,
     online: bool = False,
+    chip_card_policy: str | None = None,
     auditors: Iterable[BaseAuditor] | None = None,
     only: set[str] | None = None,
 ) -> AuditReport:
@@ -28,7 +30,18 @@ def run_audit(
     artifacts = spec.get("artifacts") or {}
     board = spec.get("board") or {}
 
-    ctx = AuditContext(spec_path=resolved_spec_path, spec=spec, online=online)
+    resolved_policy, _ = resolve_chip_card_policy(
+        cli_policy=chip_card_policy,
+        spec_policy=spec.get("chip_card_policy"),
+        interactive=False,
+    )
+
+    ctx = AuditContext(
+        spec_path=resolved_spec_path,
+        spec=spec,
+        online=online,
+        chip_card_policy=resolved_policy,
+    )
     findings: list[Finding] = []
 
     netlist_path = resolve_artifact_path(resolved_spec_path, artifacts.get("netlist"))

@@ -1,0 +1,54 @@
+# STM32H743VIT6 (LQFP-100) 芯片物理红线卡片
+# 数据来源：ST 官方数据手册 DS12110 (STM32H743xI) 电气特性与引脚定义表
+
+[chip]
+part = "STM32H743VIT6"
+aliases = ["STM32H743VIT6TR", "STM32H743"]
+package = "LQFP-100"
+verified = true
+source = "ST DS12110 (STM32H743xI Datasheet) / https://item.szlcsc.com/datasheet/STM32H743VIT6/549120.html"
+abs_max_v = 4.0
+notes = [
+  "常规工作电源 VDD/VDDA/VBAT 为 1.62V~3.6V（绝对上限 4.0V）",
+  "TT_ha 类 GPIO 引脚不支持 5V 耐压（如 PE7/PE8/PE9），严禁直接接入 5V 信号或电源"
+]
+
+[[pins]]
+pins = ["6"]
+name = "VBAT"
+max_v = 3.6
+min_v = 1.2
+page = "DS12110 Pinouts & Table 22"
+note = "备用电池电源域，最大工作电压 3.6V，严禁接多串电池 VBAT_RAW"
+
+[[pins]]
+pins = ["11", "27", "50", "75", "100"]
+name = "VDD"
+max_v = 3.6
+min_v = 1.62
+page = "DS12110 Table 22"
+note = "数字主电源引脚，仅允许 3.3V 轨"
+
+[[pins]]
+pins = ["20", "21"]
+name = "VDDA/VREF+"
+max_v = 3.6
+min_v = 1.62
+page = "DS12110 Table 22"
+note = "模拟电源与基准引脚，仅允许 3.3V 模拟电源"
+
+[[pins]]
+pins = ["10", "19", "26", "49", "74", "99"]
+name = "VSS/VSSA"
+must_be_ground = true
+max_v = 0.3
+page = "DS12110 Pinouts (LQFP-100)"
+note = "数字地与模拟地引脚必须接地"
+
+[[pins]]
+pins = ["37", "38", "39"]
+name = "PE7/PE8/PE9 (TT_ha)"
+max_v = 3.6
+five_v_tolerant = false
+page = "DS12110 Table 9 (I/O structure = TT_ha)"
+note = "3.3V 专用 I/O，不耐 5V，接入 5V 信号会通过内部钳位二极管倒灌损坏芯片"

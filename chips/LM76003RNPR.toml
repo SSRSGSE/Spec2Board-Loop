@@ -1,0 +1,45 @@
+# LM76003RNPR (WQFN-30) 同步降压芯片物理红线卡片
+# 数据来源：TI 官方数据手册 SNVSAQ5 (LM76002/LM76003 3.5V to 60V 3.5A Synchronous Step-Down Converter)
+
+[chip]
+part = "LM76003RNPR"
+aliases = ["LM76003", "LM76003RNPT"]
+package = "WQFN-30"
+verified = true
+source = "TI SNVSAQ5 / https://www.ti.com/cn/lit/ds/symlink/lm76003.pdf"
+abs_max_v = 65.0
+notes = [
+  "输入 VIN 耐压高达 60V（绝对最大 65V），适合 4-6S 无人机电池直接降压",
+  "FB 反馈引脚为低压引脚，严禁接 VIN 或高压轨",
+  "底部散热焊盘 EP(Pin 31) 及 PGND/AGND 必须可靠接地"
+]
+
+[[pins]]
+pins = ["20", "21", "22"]
+name = "VIN"
+max_v = 60.0
+min_v = 3.5
+page = "TI SNVSAQ5 Pin Configuration & Section 7.3"
+note = "主电源输入引脚，推荐工作范围 3.5V~60V"
+
+[[pins]]
+pins = ["9"]
+name = "BIAS"
+max_v = 30.0
+page = "TI SNVSAQ5 Section 7.1"
+note = "内部 LDO 偏置输入，最大推荐电压 30V（通常接自身 5V/9V 输出以提高效率）"
+
+[[pins]]
+pins = ["12"]
+name = "FB"
+max_v = 5.5
+page = "TI SNVSAQ5 Section 7.1"
+note = "误差放大器反馈端，绝对上限仅 5.5V"
+
+[[pins]]
+pins = ["7", "13", "14", "15", "17", "19", "23", "24", "25", "26", "27", "28", "29", "30", "31"]
+name = "GND/PGND/AGND/EP"
+must_be_ground = true
+max_v = 0.3
+page = "TI SNVSAQ5 Pin Configuration (RNP WQFN-30)"
+note = "功率地、模拟地、NC 接地脚与底部散热焊盘必须接 GND"

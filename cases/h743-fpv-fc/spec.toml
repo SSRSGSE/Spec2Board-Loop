@@ -15,6 +15,16 @@ bom = "outputs/rev1/H743_Rev1_BOM.csv"
 eprj3 = "eda_project/H743_FPV_FC_V1"
 firmware_config = "firmware/config_bf454_planB1.h"
 
+[rails]
+# 声明各电源/地轨的最高电压，供 Spec 自检与芯片红线卡片（chips/*.toml）自动校验
+VBAT_RAW = { max_v = 26.0, kind = "battery" }
+"+9V_VTX" = { max_v = 9.5, kind = "power" }
+"+5V_BEC" = { max_v = 5.5, kind = "power" }
+"+5V_SYS" = { max_v = 5.5, kind = "power" }
+"+3V3" = { max_v = 3.6, kind = "power" }
+VDDA = { max_v = 3.6, kind = "power" }
+GND = { max_v = 0.0, kind = "ground" }
+
 [rules.project]
 expected_sheets = ["P1", "P2", "P3", "P4", "P5"]
 
